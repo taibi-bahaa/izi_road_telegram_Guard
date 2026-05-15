@@ -11,6 +11,7 @@ Production-ready MVP Telegram group moderation bot written with async `python-te
 - Duplicate report protection.
 - Self-report protection.
 - Admin and owner protection.
+- Optional approved-group allowlist.
 - Rate-limited reports.
 - Threshold actions:
   - 1 report: record only.
@@ -63,6 +64,8 @@ Edit `.env`:
 ```env
 BOT_TOKEN=123456:replace_me
 ADMIN_LOG_CHAT_ID=
+ALLOWED_CHAT_IDS=
+AUTO_LEAVE_UNAUTHORIZED_CHATS=true
 REPORT_DELETE_THRESHOLD=2
 REPORT_BAN_THRESHOLD=3
 REPORT_WINDOW_MINUTES=60
@@ -73,6 +76,20 @@ DATABASE_PATH=data/bot.sqlite3
 ```
 
 `ADMIN_LOG_CHAT_ID` is optional. To use it, create a private admin log group/channel, add the bot, and set the chat id. Group and channel ids are usually negative numbers.
+
+`ALLOWED_CHAT_IDS` is optional but recommended for deployment. Set it to a comma-separated list of approved group ids:
+
+```env
+ALLOWED_CHAT_IDS=-1001234567890,-1009876543210
+```
+
+When `ALLOWED_CHAT_IDS` is empty, the bot allows all groups and logs this startup warning:
+
+```text
+ALLOWED_CHAT_IDS is empty. Bot will operate in any group it is added to.
+```
+
+When `ALLOWED_CHAT_IDS` is configured, unlisted groups cannot use `/report`, `/stats`, `/unban`, or group `/health`, and their messages are not tracked. If `AUTO_LEAVE_UNAUTHORIZED_CHATS=true`, the bot sends a short warning and leaves unauthorized groups.
 
 `REPORT_DELETE_THRESHOLD` is counted per specific message. `REPORT_BAN_THRESHOLD` is counted per target user in the same chat across the rolling `REPORT_WINDOW_MINUTES` window, with each reporter counted once per target user during that window.
 

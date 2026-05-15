@@ -28,6 +28,7 @@ class BotHandlers:
         self.db = db
         self.settings = settings
         self.moderation = ModerationService(db, settings)
+        self._warned_unauthorized_chats: set[int] = set()
 
     async def start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.message:
@@ -69,6 +70,8 @@ class BotHandlers:
 
         if not is_group_chat(chat):
             await message.reply_text("Use /report in a group by replying to the spam message.")
+            return
+        if not await self._ensure_group_allowed(chat, context, message):
             return
 
         target_message = message.reply_to_message
@@ -155,6 +158,8 @@ class BotHandlers:
         chat = update.effective_chat
         if not message or not user or not chat or not is_group_chat(chat):
             return
+        if not await self._ensure_group_allowed(chat, context, message, warn_once=True):
+            return
 
         await self.db.record_message(
             chat_id=chat.id,
@@ -167,6 +172,9 @@ class BotHandlers:
     async def stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.message:
             return
+        if update.effective_chat and is_group_chat(update.effective_chat):
+            if not await self._ensure_group_allowed(update.effective_chat, context, update.message):
+                return
         if not await requester_is_admin(update, context):
             await update.message.reply_text("Only admins can use /stats.")
             return
@@ -189,6 +197,8 @@ class BotHandlers:
             return
         if not is_group_chat(chat):
             await message.reply_text("Use /unban inside the group where the user was banned.")
+            return
+        if not await self._ensure_group_allowed(chat, context, message):
             return
         if not await requester_is_admin(update, context):
             await message.reply_text("Only admins can use /unban.")
@@ -213,6 +223,9 @@ class BotHandlers:
         if not update.message:
             return
         if update.effective_chat and update.effective_chat.type != ChatType.PRIVATE:
+            if is_group_chat(update.effective_chat):
+                if not await self._ensure_group_allowed(update.effective_chat, context, update.message):
+                    return
             if not await requester_is_admin(update, context):
                 await update.message.reply_text("Only admins can use /health in groups.")
                 return
@@ -226,10 +239,57 @@ class BotHandlers:
         if member_update is None:
             return
         new_status = member_update.new_chat_member.status
+        if is_group_chat(member_update.chat) and not self.settings.is_chat_allowed(member_update.chat.id):
+            await self._reject_unauthorized_group(member_update.chat, context)
+            return
         if new_status in {ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR}:
             log.info("Bot added/updated in chat %s as %s", member_update.chat.id, new_status)
         elif new_status in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED}:
             log.info("Bot removed from chat %s", member_update.chat.id)
+
+    async def _ensure_group_allowed(
+        self,
+        chat: object,
+        context: ContextTypes.DEFAULT_TYPE,
+        message: object | None = None,
+        warn_once: bool = False,
+    ) -> bool:
+        chat_id = getattr(chat, "id", None)
+        if chat_id is None or self.settings.is_chat_allowed(chat_id):
+            return True
+        await self._reject_unauthorized_group(chat, context, message, warn_once=warn_once)
+        return False
+
+    async def _reject_unauthorized_group(
+        self,
+        chat: object,
+        context: ContextTypes.DEFAULT_TYPE,
+        message: object | None = None,
+        warn_once: bool = False,
+    ) -> None:
+        chat_id = getattr(chat, "id", None)
+        title = getattr(chat, "title", None) or getattr(chat, "username", None) or "unknown"
+        log.warning("Unauthorized chat attempted to use bot: id=%s title=%r", chat_id, title)
+
+        should_warn = chat_id is None or not warn_once or chat_id not in self._warned_unauthorized_chats
+        if should_warn:
+            warning = "This bot is private and is not enabled for this group."
+            try:
+                if message is not None and hasattr(message, "reply_text"):
+                    await message.reply_text(warning)
+                elif chat_id is not None:
+                    await context.bot.send_message(chat_id=chat_id, text=warning)
+            except TelegramError as exc:
+                log.warning("Could not warn unauthorized chat %s: %s", chat_id, exc)
+            finally:
+                if chat_id is not None:
+                    self._warned_unauthorized_chats.add(chat_id)
+
+        if self.settings.auto_leave_unauthorized_chats and chat_id is not None:
+            try:
+                await context.bot.leave_chat(chat_id)
+            except TelegramError as exc:
+                log.warning("Could not leave unauthorized chat %s: %s", chat_id, exc)
 
     @staticmethod
     def _parse_user_id(args: list[str] | tuple[str, ...] | None) -> int | None:

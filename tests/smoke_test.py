@@ -30,10 +30,16 @@ class FakeUser:
 
 
 class FakeChat:
-    id = CHAT_ID
-    type = ChatType.SUPERGROUP
-    title = "Smoke Test Chat"
-    username = None
+    def __init__(
+        self,
+        chat_id: int = CHAT_ID,
+        chat_type: str = ChatType.SUPERGROUP,
+        title: str = "Smoke Test Chat",
+    ) -> None:
+        self.id = chat_id
+        self.type = chat_type
+        self.title = title
+        self.username = None
 
 
 class FakeMessage:
@@ -42,9 +48,11 @@ class FakeMessage:
         message_id: int,
         from_user: FakeUser,
         reply_to_message: "FakeMessage | None" = None,
+        chat_id: int = CHAT_ID,
+        chat_type: str = ChatType.SUPERGROUP,
     ) -> None:
         self.message_id = message_id
-        self.chat = FakeChat()
+        self.chat = FakeChat(chat_id=chat_id, chat_type=chat_type)
         self.from_user = from_user
         self.reply_to_message = reply_to_message
         self.replies: list[str] = []
@@ -65,6 +73,7 @@ class FakeBot:
         self.muted: list[tuple[int, int]] = []
         self.banned: list[tuple[int, int]] = []
         self.logs: list[str] = []
+        self.left_chats: list[int] = []
 
     async def get_chat_member(self, chat_id: int, user_id: int) -> SimpleNamespace:
         return SimpleNamespace(status=self.member_status)
@@ -83,6 +92,9 @@ class FakeBot:
     async def send_message(self, chat_id: int, text: str, **kwargs: object) -> None:
         self.logs.append(text)
 
+    async def leave_chat(self, chat_id: int) -> None:
+        self.left_chats.append(chat_id)
+
 
 class FakeContext:
     def __init__(self, bot: FakeBot) -> None:
@@ -98,10 +110,16 @@ class FakeUpdate:
         self.effective_chat = message.chat
 
 
-def settings(db_path: Path) -> Settings:
+def settings(
+    db_path: Path,
+    allowed_chat_ids: set[int] | None = None,
+    auto_leave_unauthorized_chats: bool = True,
+) -> Settings:
     return Settings(
         bot_token="123:ABC",
         admin_log_chat_id=None,
+        allowed_chat_ids=allowed_chat_ids or set(),
+        auto_leave_unauthorized_chats=auto_leave_unauthorized_chats,
         report_delete_threshold=2,
         report_ban_threshold=3,
         report_window_minutes=60,
@@ -122,6 +140,35 @@ class ModerationSmokeTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self) -> None:
         self.tmp.cleanup()
+
+    async def test_empty_allowed_chat_ids_allows_all_groups(self) -> None:
+        settings_obj = settings(self.db.path, allowed_chat_ids=set())
+        self.assertTrue(settings_obj.is_chat_allowed(CHAT_ID))
+        self.assertTrue(settings_obj.is_chat_allowed(CHAT_ID - 1))
+
+        user = FakeUser(7, "Member")
+        message = FakeMessage(50, user, chat_id=CHAT_ID - 1)
+        handlers = BotHandlers(self.db, settings_obj)
+        await handlers.track_message(FakeUpdate(message, user), FakeContext(FakeBot()))
+
+        stored = await self.db.get_recent_messages_for_user(CHAT_ID - 1, user.id)
+        self.assertEqual(stored, [50])
+
+    async def test_non_empty_allowed_chat_ids_allows_listed_group(self) -> None:
+        settings_obj = settings(self.db.path, allowed_chat_ids={CHAT_ID})
+        self.assertTrue(settings_obj.is_chat_allowed(CHAT_ID))
+
+        user = FakeUser(7, "Member")
+        message = FakeMessage(50, user)
+        handlers = BotHandlers(self.db, settings_obj)
+        await handlers.track_message(FakeUpdate(message, user), FakeContext(FakeBot()))
+
+        stored = await self.db.get_recent_messages_for_user(CHAT_ID, user.id)
+        self.assertEqual(stored, [50])
+
+    async def test_non_empty_allowed_chat_ids_blocks_unlisted_group(self) -> None:
+        settings_obj = settings(self.db.path, allowed_chat_ids={CHAT_ID})
+        self.assertFalse(settings_obj.is_chat_allowed(CHAT_ID - 1))
 
     async def test_two_message_reports_delete_and_mute(self) -> None:
         target = FakeUser(TARGET_USER_ID, "Target")
@@ -189,6 +236,56 @@ class ModerationSmokeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.deleted, [(CHAT_ID, 12), (CHAT_ID, 10)])
         self.assertTrue(any("Failed to delete recent message IDs" in item for item in logs.output))
         self.assertTrue(any("11" in item for item in logs.output))
+
+    async def test_unauthorized_group_messages_are_not_stored(self) -> None:
+        unauthorized_chat_id = CHAT_ID - 1
+        settings_obj = settings(self.db.path, allowed_chat_ids={CHAT_ID})
+        user = FakeUser(7, "Member")
+        message = FakeMessage(50, user, chat_id=unauthorized_chat_id)
+        bot = FakeBot()
+        handlers = BotHandlers(self.db, settings_obj)
+
+        with self.assertLogs("app.handlers", level="WARNING") as logs:
+            await handlers.track_message(FakeUpdate(message, user), FakeContext(bot))
+
+        stored = await self.db.get_recent_messages_for_user(unauthorized_chat_id, user.id)
+        self.assertEqual(stored, [])
+        self.assertTrue(any(str(unauthorized_chat_id) in item for item in logs.output))
+        self.assertEqual(
+            message.replies,
+            ["This bot is private and is not enabled for this group."],
+        )
+        self.assertEqual(bot.left_chats, [unauthorized_chat_id])
+
+    async def test_unauthorized_group_report_is_rejected(self) -> None:
+        unauthorized_chat_id = CHAT_ID - 1
+        settings_obj = settings(self.db.path, allowed_chat_ids={CHAT_ID})
+        target = FakeUser(TARGET_USER_ID, "Target")
+        reporter = FakeUser(7, "Reporter")
+        target_message = FakeMessage(10, target, chat_id=unauthorized_chat_id)
+        command_message = FakeMessage(
+            99,
+            reporter,
+            reply_to_message=target_message,
+            chat_id=unauthorized_chat_id,
+        )
+        bot = FakeBot()
+        handlers = BotHandlers(self.db, settings_obj)
+
+        with self.assertLogs("app.handlers", level="WARNING") as logs:
+            await handlers.report(FakeUpdate(command_message, reporter), FakeContext(bot))
+
+        stats = await self.db.stats()
+        self.assertEqual(stats["reports"], 0)
+        self.assertTrue(any(str(unauthorized_chat_id) in item for item in logs.output))
+        self.assertEqual(
+            command_message.replies,
+            ["This bot is private and is not enabled for this group."],
+        )
+        self.assertEqual(bot.left_chats, [unauthorized_chat_id])
+        self.assertFalse(bot.deleted)
+        self.assertFalse(bot.muted)
+        self.assertFalse(bot.banned)
 
     async def test_same_reporter_counts_once_for_user_ban_threshold(self) -> None:
         await self.db.add_report(CHAT_ID, 10, TARGET_USER_ID, 1)
