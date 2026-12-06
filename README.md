@@ -1,6 +1,13 @@
 # Telegram Community Moderation Bot
 
-Production-ready MVP Telegram group moderation bot written with async `python-telegram-bot`, SQLite, Docker, and environment-based configuration.
+[![CI](https://github.com/taibi-bahaa/izi_road_telegram_Guard/actions/workflows/ci.yml/badge.svg)](https://github.com/taibi-bahaa/izi_road_telegram_Guard/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](requirements.txt)
+[![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](Dockerfile)
+
+Production-ready community moderation bot for Telegram groups built with async `python-telegram-bot`, SQLite, Docker, and environment-based configuration.
+
+> **Demo video coming soon** — once recorded, a walkthrough of `/report` thresholds, auto-mute/ban cleanup, and group allowlisting will be linked here.
 
 ## Features
 
@@ -153,3 +160,13 @@ Admin commands:
 - Telegram only allows bots to delete messages that are still deletable under Telegram's platform rules.
 - Recent cleanup only applies to messages the bot has seen and stored since it joined or started. Disable BotFather privacy mode for the best results.
 - Long polling is used for simplicity. Stop any webhook configured for the same bot token before running this bot.
+
+## Running Tests
+
+```bash
+python -m unittest discover -s tests -p "*_test.py" -v
+```
+
+## License
+
+[MIT](LICENSE) © 2026 Bahaa Taibi
